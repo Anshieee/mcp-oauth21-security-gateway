@@ -20,6 +20,8 @@ func TestReadSSEResponse(t *testing.T) {
 	}{
 		{"single event", "event: message\ndata: " + response + "\n\n", response, nil},
 		{"CRLF and no space", "data:" + response + "\r\n\r\n", response, nil},
+		{"CR line endings", "data: " + response + "\r\r", response, nil},
+		{"leading UTF-8 BOM", "\ufeffdata: " + response + "\n\n", response, nil},
 		{"empty first event", "id: 1\nretry: 10\ndata:\n\ndata: " + response + "\n\n", response, nil},
 		{"data on several lines", "data: {\"jsonrpc\":\"2.0\",\ndata: \"id\":7,\"result\":{}}\n\n", "{\"jsonrpc\":\"2.0\",\n\"id\":7,\"result\":{}}", nil},
 		{"skips notification", `data: {"jsonrpc":"2.0","method":"notifications/progress"}` + "\n\ndata: " + response + "\n\n", response, nil},
@@ -46,18 +48,23 @@ func TestReadSSEResponse(t *testing.T) {
 func TestReadSSEResponseDoesNotWaitForTheStreamToEnd(t *testing.T) {
 	t.Parallel()
 
-	reader, writer := io.Pipe()
-	t.Cleanup(func() { _ = writer.Close() })
-	go func() { _, _ = io.WriteString(writer, "data: {\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{}}\n\n") }()
-	if _, err := ReadSSEResponse(reader, json.RawMessage("1"), 1024); err != nil {
-		t.Fatalf("ReadSSEResponse() error = %v", err)
+	for _, ending := range []string{"\n\n", "\r\r", "\r\n\r\n"} {
+		reader, writer := io.Pipe()
+		t.Cleanup(func() { _ = writer.Close() })
+		go func(end string) { _, _ = io.WriteString(writer, "data: {\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{}}"+end) }(ending)
+		if _, err := ReadSSEResponse(reader, json.RawMessage("1"), 1024); err != nil {
+			t.Fatalf("ReadSSEResponse(%q) error = %v", ending, err)
+		}
 	}
 }
 
 // messagesOf reads a whole event stream, step by step as the HTML standard describes it.
 func messagesOf(stream string) []string {
+	stream = strings.TrimPrefix(stream, "\ufeff")
+	stream = strings.ReplaceAll(stream, "\r\n", "\n")
+	stream = strings.ReplaceAll(stream, "\r", "\n")
 	var messages []string
-	lines := strings.Split(strings.ReplaceAll(stream, "\r\n", "\n"), "\n")
+	lines := strings.Split(stream, "\n")
 	var data []string
 	for _, line := range lines[:len(lines)-1] { // the last one is not complete
 		if line == "" {
@@ -82,9 +89,6 @@ func FuzzReadSSEResponse(f *testing.F) {
 	f.Add("data:{\"id\":7,\ndata\ndata: \"result\":{}}\n\ndata: x\n\n")
 	f.Add("data: " + strings.Repeat(" ", 300) + response + "\n\n")
 	f.Fuzz(func(t *testing.T, stream string) {
-		if strings.HasPrefix(stream, "\ufeff") || strings.Contains(strings.ReplaceAll(stream, "\r\n", ""), "\r") {
-			t.Skip("The standard allows it, but no known MCP server sends it, and the gateway does not read it.")
-		}
 		const limit = 256
 		id := json.RawMessage("7")
 		want, found := "", false

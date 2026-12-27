@@ -38,9 +38,30 @@ func ReadRPCResponse(resp *http.Response, requestID json.RawMessage, maxBytes in
 func ReadSSEResponse(stream io.Reader, requestID json.RawMessage, maxBytes int64) ([]byte, error) {
 	limited := &io.LimitedReader{R: stream, N: maxBytes + 1}
 	reader := bufio.NewReader(limited)
+	// Strip an optional leading UTF-8 BOM as allowed by the SSE spec.
+	if bom, err := reader.Peek(3); err == nil && bytes.Equal(bom, []byte{0xef, 0xbb, 0xbf}) {
+		_, _ = reader.Discard(3)
+	}
 	var data [][]byte
+	var line []byte
+	skipLF := false
+	processLine := func() ([]byte, bool) {
+		if len(line) == 0 {
+			message := bytes.Join(data, []byte("\n"))
+			data = nil
+			if isResponseTo(message, requestID) {
+				return message, true
+			}
+			return nil, false
+		}
+		if field, value, _ := bytes.Cut(line, []byte(":")); string(field) == "data" {
+			data = append(data, bytes.Clone(bytes.TrimPrefix(value, []byte(" "))))
+		}
+		line = line[:0]
+		return nil, false
+	}
 	for {
-		line, err := reader.ReadBytes('\n')
+		b, err := reader.ReadByte()
 		if err != nil {
 			if limited.N <= 0 {
 				return nil, ErrResponseTooLarge
@@ -50,18 +71,25 @@ func ReadSSEResponse(stream io.Reader, requestID json.RawMessage, maxBytes int64
 			}
 			return nil, err
 		}
-		line = bytes.TrimRight(line, "\r\n")
-		if len(line) == 0 {
-			message := bytes.Join(data, []byte("\n"))
-			data = nil
-			if isResponseTo(message, requestID) {
-				return message, nil
+		if b == '\n' {
+			if skipLF {
+				skipLF = false
+				continue
+			}
+			if msg, ok := processLine(); ok {
+				return msg, nil
 			}
 			continue
 		}
-		if field, value, _ := bytes.Cut(line, []byte(":")); string(field) == "data" {
-			data = append(data, bytes.TrimPrefix(value, []byte(" ")))
+		if b == '\r' {
+			skipLF = true
+			if msg, ok := processLine(); ok {
+				return msg, nil
+			}
+			continue
 		}
+		skipLF = false
+		line = append(line, b)
 	}
 }
 
