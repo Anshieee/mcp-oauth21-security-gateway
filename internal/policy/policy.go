@@ -268,6 +268,40 @@ func (p *Policy) ToolNames() []string {
 	return slices.Sorted(maps.Keys(p.tools))
 }
 
+// Warnings reports risky policy constructs that remain valid against the schema.
+func (p *Policy) Warnings() []string {
+	var warnings []string
+	for _, toolName := range p.ToolNames() {
+		tool := p.tools[toolName]
+		for _, rule := range tool.Rules {
+			if rule.Effect != "deny" || rule.When == nil {
+				continue
+			}
+			if hasArgumentLimit(*rule.When) {
+				warnings = append(warnings, fmt.Sprintf("warning: tool %q, rule %q: a limit in a deny rule does not apply to text or a missing value, put it into the allow rule", toolName, rule.ID))
+			}
+		}
+	}
+	return warnings
+}
+
+func hasArgumentLimit(condition Condition) bool {
+	if (condition.Operator == "greaterThan" || condition.Operator == "lessThan") && strings.HasPrefix(condition.Attribute, "arguments.") {
+		return true
+	}
+	for _, child := range condition.All {
+		if hasArgumentLimit(child) {
+			return true
+		}
+	}
+	for _, child := range condition.Any {
+		if hasArgumentLimit(child) {
+			return true
+		}
+	}
+	return false
+}
+
 // Authorize enforces required scopes and evaluates all matching RBAC/ABAC
 // rules. Explicit deny overrides allow; missing allow defaults to deny.
 func (p *Policy) Authorize(agentID string, tokenScopes []string, toolName string, arguments map[string]any) Decision {
