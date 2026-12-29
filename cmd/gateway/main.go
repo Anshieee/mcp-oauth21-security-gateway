@@ -90,9 +90,13 @@ func main() {
 		return
 	}
 	if checkPolicy {
-		if _, err := policy.LoadFile(policyPath); err != nil {
+		loaded, err := policy.LoadFile(policyPath)
+		if err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
+		}
+		for _, w := range loaded.Warnings() {
+			fmt.Fprintln(os.Stderr, w)
 		}
 		return
 	}
